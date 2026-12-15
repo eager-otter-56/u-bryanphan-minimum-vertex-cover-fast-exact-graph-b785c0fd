@@ -11,8 +11,20 @@ degree-2 folding and a greedy clique-cover bound; denser components use a
 bit-parallel maximum-clique search (greedy colouring bound) on the
 complement graph, whose cliques are exactly the independent sets of G.
 All adjacency is held in Python-int bitmasks.
+
+Input contract relied on (from the kit brief): T graphs, N <= 40, edges
+given as "u v" with u != v; an edge may be listed more than once in either
+order, which the bitwise-OR adjacency build absorbs.  Isolated vertices
+are skipped outright: they are in no edge, hence in no minimum cover.
 """
 import os
+
+# Components whose average degree is at most 4.5 go to the sparse search;
+# denser ones go to the complement-clique search.  The crossover was picked
+# by sweeping regular graphs by degree: the folding search wins up to
+# degree 4, the clique search from degree 5.  Stored doubled (2 * 4.5) so
+# the test in cover_size stays in integers: sum of degrees <= 9 * |V|.
+SPARSE_DEG2_LIMIT = 9
 
 
 def alpha_sparse(adj, mask0, n):
@@ -91,6 +103,14 @@ def alpha_sparse(adj, mask0, n):
                 if not (A[a] >> b2) & 1:
                     # Fold the degree-2 vertex and its two non-adjacent
                     # neighbours into one vertex w: alpha(G) = alpha(G') + 1.
+                    # w inherits the neighbours of both a and b2, so taking
+                    # w in G' stands for taking a and b2 (and not deg2) in
+                    # G, and skipping w stands for taking deg2.  The folded
+                    # vertex is appended to A/closed for the recursive call
+                    # and removed again afterwards, so sibling branches see
+                    # the original adjacency.  (If a and b2 were adjacent,
+                    # deg2 would sit in a triangle and folding would be
+                    # unsound; that case falls through to branching.)
                     w = len(A)
                     gone = (1 << deg2) | (1 << a) | (1 << b2)
                     nw = (A[a] | A[b2]) & mask & ~gone
@@ -135,7 +155,16 @@ def alpha_dense(adj, verts):
             if i != j and not (av >> u) & 1:
                 m |= 1 << j
         cadj[i] = m
+    # Greedy clique lower bound, so the colouring bound can prune from the
+    # first expand() call instead of only after the first leaf is reached.
+    # verts arrive sorted by ascending degree in G, i.e. descending degree
+    # in the complement, which is the order a greedy clique wants.
     best = 0
+    cand = (1 << k) - 1
+    while cand:
+        b = cand & -cand
+        best += 1
+        cand &= cadj[b.bit_length() - 1]
 
     def expand(depth, P):
         nonlocal best
@@ -195,9 +224,12 @@ def cover_size(adj, n):
         edges2 = 0
         for v in verts:
             edges2 += adj[v].bit_count()
-        if edges2 <= 9 * k:  # average degree <= 4.5: sparse search
+        if edges2 <= SPARSE_DEG2_LIMIT * k:
             total += k - alpha_sparse(adj, mask, n)
         else:
+            # Ascending degree in G = descending degree in the complement,
+            # which tightens both the greedy seed and the colouring bound
+            # inside alpha_dense.
             verts.sort(key=lambda v: adj[v].bit_count())
             total += k - alpha_dense(adj, verts)
     return total
